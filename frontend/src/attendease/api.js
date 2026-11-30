@@ -1,6 +1,6 @@
 // All backend calls live here. If your Express routes use different paths,
 // change them in this one file only.
-const BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const BASE = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:5000/api`;
 
 async function request(path, options = {}) {
   const token = localStorage.getItem('token');
