@@ -1,0 +1,106 @@
+// Continuous Deployment pipeline for AttendEase
+// CI (Jenkinsfile)        : build images -> push to Docker Hub
+// CD (this file)          : run CI -> Terraform creates AWS server -> SSH in -> deploy -> test
+pipeline {
+  agent { label 'rootless-docker' }
+
+  parameters {
+    choice(name: 'ACTION', choices: ['deploy', 'destroy'],
+           description: 'deploy = create/update the AWS server and deploy the app. destroy = delete the AWS server.')
+  }
+
+  environment {
+    AWS_ACCESS_KEY_ID     = credentials('aws-access-key-id')
+    AWS_SECRET_ACCESS_KEY = credentials('aws-secret-access-key')
+    AWS_DEFAULT_REGION    = 'ap-south-1'
+    SSH_KEY               = '/home/user/.ssh/attendease_key'
+    SSH_OPTS              = '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10'
+  }
+
+  stages {
+
+    stage('1. Build & push images (CI)') {
+      when { expression { params.ACTION == 'deploy' } }
+      steps {
+        build job: 'attendease-build', wait: true
+      }
+    }
+
+    stage('2. Terraform: create server') {
+      when { expression { params.ACTION == 'deploy' } }
+      steps {
+        dir('terraform') {
+          sh '''
+            export PATH=$HOME/bin:$PATH   # terraform lives in ~/bin
+            export TF_VAR_public_key="$(cat ${SSH_KEY}.pub)"
+            terraform init -input=false
+            terraform apply -auto-approve -input=false
+            terraform output
+          '''
+        }
+      }
+    }
+
+    stage('3. Wait for server') {
+      when { expression { params.ACTION == 'deploy' } }
+      steps {
+        sh '''
+          export PATH=$HOME/bin:$PATH
+          IP=$(terraform -chdir=terraform output -raw public_ip)
+          echo "Server IP: $IP"
+          for i in $(seq 1 30); do
+            if ssh $SSH_OPTS -i $SSH_KEY ubuntu@$IP 'cloud-init status --wait > /dev/null; docker --version'; then
+              exit 0
+            fi
+            echo "Server not ready yet, retrying in 10s..."
+            sleep 10
+          done
+          echo "Server did not become ready"
+          exit 1
+        '''
+      }
+    }
+
+    stage('4. Deploy to AWS') {
+      when { expression { params.ACTION == 'deploy' } }
+      steps {
+        sh '''
+          export PATH=$HOME/bin:$PATH
+          IP=$(terraform -chdir=terraform output -raw public_ip)
+          scp $SSH_OPTS -i $SSH_KEY deploy/docker-compose.prod.yml ubuntu@$IP:/home/ubuntu/docker-compose.yml
+          scp $SSH_OPTS -i $SSH_KEY deploy/seed.js ubuntu@$IP:/home/ubuntu/seed.js
+          ssh $SSH_OPTS -i $SSH_KEY ubuntu@$IP 'bash -s' < deploy/remote-deploy.sh
+        '''
+      }
+    }
+
+    stage('5. Smoke test') {
+      when { expression { params.ACTION == 'deploy' } }
+      steps {
+        sh '''
+          export PATH=$HOME/bin:$PATH
+          IP=$(terraform -chdir=terraform output -raw public_ip)
+          curl -fsS http://$IP:5000 && echo
+          curl -fsSI http://$IP:8080 | head -1
+          echo "=============================================="
+          echo " App is live at: http://$IP:8080"
+          echo "=============================================="
+        '''
+      }
+    }
+
+    stage('Terraform: destroy server') {
+      when { expression { params.ACTION == 'destroy' } }
+      steps {
+        dir('terraform') {
+          sh '''
+            export PATH=$HOME/bin:$PATH   # terraform lives in ~/bin
+            export TF_VAR_public_key="$(cat ${SSH_KEY}.pub)"
+            terraform init -input=false
+            terraform destroy -auto-approve -input=false
+          '''
+        }
+      }
+    }
+  }
+}

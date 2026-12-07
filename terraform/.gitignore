@@ -1,0 +1,5 @@
+# Terraform working files and state - never commit these
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*

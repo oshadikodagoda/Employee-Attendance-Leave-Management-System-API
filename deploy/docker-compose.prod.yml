@@ -1,0 +1,35 @@
+# Used on the AWS server. No "build:" here - images come ready-made from Docker Hub.
+services:
+  db:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: attendance_db
+    volumes:
+      - dbdata:/var/lib/mysql
+
+  backend:
+    image: attendeaseruhuna/attendease-backend:latest
+    restart: unless-stopped
+    environment:
+      DB_HOST: db
+      DB_USER: root
+      DB_PASSWORD: rootpassword
+      DB_NAME: attendance_db
+      PORT: 5000
+    ports:
+      - "5000:5000"
+    depends_on:
+      - db
+
+  frontend:
+    image: attendeaseruhuna/attendease-frontend:latest
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+
+volumes:
+  dbdata:
